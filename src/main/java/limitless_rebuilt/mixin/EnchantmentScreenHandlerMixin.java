@@ -10,9 +10,9 @@ import limitless_rebuilt.enchantment.EnchantmentUtil;
 import limitless_rebuilt.enchantment.ExperienceUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
-import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.util.RandomSource;
@@ -56,7 +56,7 @@ public abstract class EnchantmentScreenHandlerMixin {
 	private float limitlessPower = -1.0F;
 
 	@Unique
-	private Registry<Enchantment> limitlessRegistry;
+	private HolderGetter<Enchantment> limitlessHolderGetter;
 
 	/**
 	 * The last line each debug site printed, so an unchanged one is not repeated.
@@ -188,7 +188,7 @@ public abstract class EnchantmentScreenHandlerMixin {
 	/** Logs what a slot actually offers, which is where an empty list has to be traced back from. */
 	@Inject(method = "getEnchantmentList", at = @At("RETURN"))
 	private void limitless_logGenerated(
-			RegistryAccess registryManager,
+			HolderGetter.Provider registryManager,
 			ItemStack stack,
 			int slot,
 			int level,
@@ -231,15 +231,15 @@ public abstract class EnchantmentScreenHandlerMixin {
 			method = "getEnchantmentList",
 			at = @At(
 					value = "INVOKE",
-					target = "Lnet/minecraft/core/RegistryAccess;lookupOrThrow(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/core/Registry;"
+					target = "Lnet/minecraft/core/HolderGetter$Provider;lookupOrThrow(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/core/HolderGetter;"
 			)
 	)
-	private Registry<Enchantment> limitless_captureRegistry(
-			RegistryAccess manager,
+	private HolderGetter<Enchantment> limitless_captureHolderGetter(
+			HolderGetter.Provider manager,
 			ResourceKey<Registry<Enchantment>> key) {
-		Registry<Enchantment> registry = manager.lookupOrThrow(key);
-		this.limitlessRegistry = registry;
-		return registry;
+		HolderGetter<Enchantment> holders = manager.lookupOrThrow(key);
+		this.limitlessHolderGetter = holders;
+		return holders;
 	}
 
 	/**
@@ -252,15 +252,17 @@ public abstract class EnchantmentScreenHandlerMixin {
 			at = @At(value = "INVOKE", target = "Lnet/minecraft/core/HolderSet$Named;stream()Ljava/util/stream/Stream;")
 	)
 	private Stream<Holder<Enchantment>> limitless_allowTreasure(HolderSet.Named<Enchantment> candidates) {
-		Registry<Enchantment> registry = this.limitlessRegistry;
+		HolderGetter<Enchantment> holders = this.limitlessHolderGetter;
 
-		if (registry == null || !Configuration.instance.enchantment.allowTreasure) {
+		if (holders == null || !Configuration.instance.enchantment.allowTreasure) {
 			return candidates.stream();
 		}
 
-		Stream<Holder<Enchantment>> treasure = registry.entrySet().stream()
-				.map(candidate -> registry.wrapAsHolder(candidate.getValue()))
-				.filter(candidate -> candidate.is(EnchantmentTags.TREASURE));
+		// the captured getter answers the same question the registry enumeration used to: the
+		// members of #minecraft:treasure are exactly the enchantments that carry the tag
+		Stream<Holder<Enchantment>> treasure = holders.get(EnchantmentTags.TREASURE)
+				.map(HolderSet::stream)
+				.orElseGet(Stream::empty);
 
 		return Stream.concat(candidates.stream(), treasure);
 	}

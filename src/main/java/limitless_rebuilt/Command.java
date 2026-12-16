@@ -26,6 +26,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.tags.EnchantmentTags;
 import net.minecraft.util.RandomSource;
@@ -49,11 +50,13 @@ public enum Command implements CommandRegistrationCallback {
 			CommandDispatcher<CommandSourceStack> dispatcher,
 			CommandBuildContext registryAccess,
 			Commands.CommandSelection environment) {
-		// 1.21.11 replaced ServerCommandSource.hasPermissionLevel(int) with a permission predicate.
-		// DefaultPermissions.GAMEMASTERS is the constant for the old operator level 2: PermissionLevel
-		// numbers its enum ALL..OWNERS as 0..4, which is exactly the scale hasPermissionLevel used.
+		// 26.4's command API only accepts a PermissionProviderCheck or a Fabric permission
+		// predicate as a node requirement; an arbitrary lambda makes world loading fail in
+		// CommandBox.convertNodePermissionCheck. Commands.hasPermission wraps the same
+		// gamemaster check (old operator level 2) in the vanilla PermissionProviderCheck type.
 		dispatcher.register(Commands.literal("limitless")
-				.requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER))
+				.requires(Commands.hasPermission(
+						new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
 				.then(Commands.literal("reload")
 						.executes(context -> {
 							Configuration.reload();

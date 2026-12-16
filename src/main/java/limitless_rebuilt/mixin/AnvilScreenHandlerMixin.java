@@ -179,18 +179,19 @@ public abstract class AnvilScreenHandlerMixin {
 
 	/**
 	 * Caps the calculated cost when the option is on. The clamp at offset 862 is the single place the
-	 * final cost is computed (a long, clamped to the int range), so capping its result covers repair,
-	 * combination and rename in one place and the value the gate, canTakeOutput, onTakeOutput and the
-	 * client display all see is the capped one.
+	 * final cost is computed, so capping its result covers repair, combination and rename in one place
+	 * and the value the gate, canTakeOutput, onTakeOutput and the client display all see is the capped
+	 * one. 26.4 replaced {@code Mth.clamp(long, long, long)}+{@code l2i} with
+	 * {@code Math.clamp(long, int, int)}, so the expression value is already the final int cost.
 	 */
 	@ModifyExpressionValue(
 			method = "createResult",
 			at = @At(
 					value = "INVOKE",
-					target = "Lnet/minecraft/util/Mth;clamp(JJJ)J"
+					target = "Ljava/lang/Math;clamp(JII)I"
 			)
 	)
-	private long limitCost(long cost) {
+	private int limitCost(int cost) {
 		AnvilConfiguration anvil = Configuration.instance.anvil;
 		return anvil.costLimitEnabled ? Math.min(cost, anvil.costLimit) : cost;
 	}

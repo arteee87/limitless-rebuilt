@@ -6,8 +6,8 @@ import java.util.List;
 import java.util.Map;
 import limitless_rebuilt.config.Configuration;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderSet;
-import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.tags.EnchantmentTags;
@@ -113,7 +113,7 @@ public final class EnchantmentUtil {
 	 * How many enchantments the enchanting table may offer at all, i.e. the size of
 	 * {@code #minecraft:in_enchanting_table}. Zero here means an empty table whatever the limits are.
 	 */
-	public static int candidateCount(RegistryAccess registries) {
+	public static int candidateCount(HolderGetter.Provider registries) {
 		if (registries == null) {
 			return -1;
 		}

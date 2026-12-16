@@ -1,19 +1,20 @@
 package limitless_rebuilt.mixin.client;
 
+import java.util.ArrayList;
 import java.util.List;
 import limitless_rebuilt.LimitlessLogger;
 import org.spongepowered.asm.mixin.Unique;
 import limitless_rebuilt.config.Configuration;
-import limitless_rebuilt.config.enchantment.entry.normalization.EnchantmentNormalizationEntry;
 import limitless_rebuilt.enchantment.ExperienceUtil;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.EnchantmentScreen;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.EnchantmentMenu;
@@ -29,6 +30,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  *
  * <p>Shows the level a player really pays next to the level the table asks for, and optionally
  * lists the enchantments the table would offer instead of the mystery phrase.
+ *
+ * <p>26.4 moved the option rendering into {@code EnchantmentOptionButton} widgets and split the
+ * screen's own reads of the requirement array across four private methods: the per-slot loop that
+ * skips a slot the table did not fill, the active state of each button, the tooltip body, and the
+ * page-turn animation. The cap follows every read that reaches the player's eyes or the button
+ * state; the animation read stays untouched for the reason given below.
  */
 @Environment(EnvType.CLIENT)
 @Mixin(EnchantmentScreen.class)
@@ -37,11 +44,6 @@ public abstract class EnchantmentScreenMixin extends AbstractContainerScreen<Enc
 		super(handler, inventory, title);
 	}
 
-	private static final int COLOR_ENABLED = 13172623;
-	private static final int OUTLINE_ENABLED = 2957570;
-	private static final int COLOR_DISABLED = 9199709;
-	private static final int OUTLINE_DISABLED = 4666671;
-
 	/** Set once per screen so the requirement is logged on open rather than on every frame. */
 	@Unique
 	private String limitlessLastRequirement;
@@ -49,38 +51,53 @@ public abstract class EnchantmentScreenMixin extends AbstractContainerScreen<Enc
 	/**
 	 * Bounds the level requirement the screen itself checks.
 	 *
-	 * <p>The screen never asks the server before offering an option: it reads
-	 * {@code enchantmentPower[slot]} twice in {@code render} and once in {@code drawBackground} to
-	 * compare against {@code experienceLevel}, to print "Level Requirement: %s", and to pick the
+	 * <p>The screen never asks the server before offering an option: it reads the requirement array
+	 * to compare against {@code experienceLevel}, to print "Level Requirement: %s", and to pick the
 	 * greyed-out button texture. Capping only {@code EnchantmentScreenHandler#onButtonClick} is
 	 * therefore not enough — the click is never sent, because the client already refused the option.
 	 *
 	 * <p>The value shown as the enchantment level comes from {@code enchantmentLevel}, a different
-	 * array, so what the table offers is unaffected. {@code doTick} also reads the array, but only to
-	 * test it for zero while animating the page turn, and clamping there would break that animation
-	 * at a limit of zero.
+	 * array, so what the table offers is unaffected. The page-turn animation also reads the array,
+	 * but only to test it for zero while animating, and clamping there would break that animation
+	 * at a limit of zero, so that read is left alone.
 	 */
 	@Redirect(
-			method = "extractRenderState",
+			method = "tickTooltipAndActiveState",
 			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I", ordinal = 0)
 	)
-	private int[] limitless_renderRequirement(EnchantmentMenu handler) {
+	private int[] limitless_activeRequirement(EnchantmentMenu handler) {
 		return cappedRequirement(handler);
 	}
 
 	@Redirect(
-			method = "extractRenderState",
+			method = "tickTooltipAndActiveState",
 			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I", ordinal = 1)
 	)
-	private int[] limitless_renderRequirementText(EnchantmentMenu handler) {
+	private int[] limitless_activeComparison(EnchantmentMenu handler) {
 		return cappedRequirement(handler);
 	}
 
 	@Redirect(
-			method = "extractBackground",
-			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I")
+			method = "getClue",
+			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I", ordinal = 0)
 	)
-	private int[] limitless_backgroundRequirement(EnchantmentMenu handler) {
+	private int[] limitless_clueRequirement(EnchantmentMenu handler) {
+		return cappedRequirement(handler);
+	}
+
+	@Redirect(
+			method = "getTooltip",
+			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I", ordinal = 0)
+	)
+	private int[] limitless_tooltipRequirement(EnchantmentMenu handler) {
+		return cappedRequirement(handler);
+	}
+
+	@Redirect(
+			method = "getTooltip",
+			at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/EnchantmentMenu;costs:[I", ordinal = 1)
+	)
+	private int[] limitless_tooltipRequirementText(EnchantmentMenu handler) {
 		return cappedRequirement(handler);
 	}
 
@@ -98,9 +115,12 @@ public abstract class EnchantmentScreenMixin extends AbstractContainerScreen<Enc
 	 * printed. A stack the mod refuses to enchant offers zero in all three slots, and that is precisely
 	 * the case worth reading — so the three lines are built first and compared, the same way the anvil
 	 * screen compares its own.
+	 *
+	 * <p>26.4 deleted {@code extractRenderState}, so the line is reported from the per-tick hook the
+	 * screen already runs while it is open; the comparison keeps it to one line per change.
 	 */
-	@Inject(method = "extractRenderState", at = @At("HEAD"))
-	private void logRequirement(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta, CallbackInfo info) {
+	@Inject(method = "containerTick", at = @At("HEAD"))
+	private void logRequirement(CallbackInfo info) {
 		if (!Configuration.instance.debug || minecraft.player == null) {
 			return;
 		}
@@ -130,21 +150,34 @@ public abstract class EnchantmentScreenMixin extends AbstractContainerScreen<Enc
 		}
 	}
 
+	/**
+	 * Lists every enchantment the table offers in place of the tooltip the vanilla screen built.
+	 *
+	 * <p>26.4 builds the tooltip body inside {@code getTooltip} as
+	 * {@code joinLines(clue, EMPTY, costs)} and only then wraps it in
+	 * {@code Tooltip.create(body, costs)}. The varargs {@code joinLines} call is therefore the hook:
+	 * its first element is the mystery clue, so replacing that element with the revealed names keeps
+	 * the blank line and the cost lines in place, in the order the 26.3 screen used. A slot the table
+	 * did not fill carries -1 in both clue arrays and is skipped, and when nothing is found at all the
+	 * vanilla body stands. The tooltip narration is the cost page from vanilla and is left untouched.
+	 */
 	@Redirect(
-			method = "extractRenderState",
-			at = @At(value = "INVOKE", target = "Ljava/util/List;add(Ljava/lang/Object;)Z", ordinal = 0)
+			method = "getTooltip",
+			at = @At(
+					value = "INVOKE",
+					target = "Lnet/minecraft/network/chat/CommonComponents;joinLines([Lnet/minecraft/network/chat/Component;)Lnet/minecraft/network/chat/Component;"
+			)
 	)
-	private boolean revealEnchantments(List<Object> lines, Object clue) {
+	private Component revealEnchantments(Component[] parts) {
 		if (!Configuration.instance.enchantment.revealEnchantments
 				|| minecraft.player == null
 				|| minecraft.level == null) {
-			lines.add(clue);
-			return true;
+			return CommonComponents.joinLines(parts);
 		}
 
 		RegistryAccess registries = minecraft.level.registryAccess();
 		Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
-		int found = 0;
+		List<Component> revealed = new ArrayList<>();
 
 		for (int slot = 0; slot < menu.costs.length; slot++) {
 			int id = menu.enchantClue[slot];
@@ -155,54 +188,22 @@ public abstract class EnchantmentScreenMixin extends AbstractContainerScreen<Enc
 				continue;
 			}
 
-			// the ids come from this side's own registry, which method_17411 fills on the client as
-			// well, so the lookup has to resolve; the guard only covers a desynced raw id
-			Enchantment enchantment = registry.byId(id);
+			Holder.Reference<Enchantment> enchantment = registry.get(id).orElse(null);
 
 			if (enchantment != null) {
-				lines.add(found++, Enchantment.getFullname(registry.wrapAsHolder(enchantment), level));
+				revealed.add(Enchantment.getFullname(enchantment, level));
 			}
 		}
 
-		if (found == 0) {
-			lines.add(clue);
+		if (revealed.isEmpty()) {
+			return CommonComponents.joinLines(parts);
 		}
 
-		return true;
-	}
-
-	@Inject(method = "extractRenderState", at = @At("TAIL"))
-	private void showNormalizedCost(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta, CallbackInfo info) {
-		EnchantmentNormalizationEntry normalization = Configuration.instance.enchantment.normalization;
-
-		if (!normalization.enabled || minecraft.player == null || minecraft.player.getAbilities().instabuild) {
-			return;
+		List<Component> combined = new ArrayList<>(revealed);
+		for (int i = 1; i < parts.length; i++) {
+			combined.add(parts[i]);
 		}
 
-		int originX = (width - imageWidth) / 2;
-		int originY = (height - imageHeight) / 2;
-
-		for (int slot = 0; slot < menu.costs.length; slot++) {
-			int power = menu.costs[slot];
-
-			if (power <= 0 || minecraft.player.experienceLevel <= Math.max(normalization.offset, power)) {
-				continue;
-			}
-
-			int relative = ExperienceUtil.relativeCost(minecraft.player, normalization.offset, slot + 1);
-			String text = "(%d)".formatted(relative);
-			int x = originX + 138;
-			int y = originY + 19 * (slot + 1);
-
-			boolean affordable = menu.getGoldCount() >= slot + 1;
-			int color = affordable ? COLOR_ENABLED : COLOR_DISABLED;
-			int outline = affordable ? OUTLINE_ENABLED : OUTLINE_DISABLED;
-
-			context.text(minecraft.font, text, x - 1, y, outline, false);
-			context.text(minecraft.font, text, x + 1, y, outline, false);
-			context.text(minecraft.font, text, x, y - 1, outline, false);
-			context.text(minecraft.font, text, x, y + 1, outline, false);
-			context.text(minecraft.font, text, x, y, color, false);
-		}
+		return CommonComponents.joinLines(combined);
 	}
 }
